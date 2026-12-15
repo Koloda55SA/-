@@ -769,6 +769,19 @@
                             <input type="text" id="setting-address" placeholder="141205, Московская область, г.Пушкино, Набережная ул, д. 2а">
                         </div>
                     </div>
+
+                    <div class="form-section-title"><i class="fas fa-power-off"></i> Статус сервиса</div>
+                    <p style="font-size:13px;color:var(--text-light);margin-bottom:16px;">
+                        Если выключить, водители не смогут запросить допуск, а медик/мастер — выпустить путевой лист
+                        (уже выпущенные листы не отзываются). Используйте при приостановке обслуживания, например
+                        до оплаты, и включите обратно в любой момент.
+                    </p>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label><input type="checkbox" id="setting-active" checked> <span>Сервис активен (выпуск путевых листов разрешён)</span></label>
+                        </div>
+                    </div>
+
                     <button type="submit" class="btn btn-primary btn-glow">
                         <i class="fas fa-check-circle"></i> Сохранить настройки
                     </button>

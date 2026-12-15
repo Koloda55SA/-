@@ -21,6 +21,9 @@ const Settings = {
                 const el = document.getElementById('setting-' + field);
                 if (el) el.value = data[Settings.KEY_MAP[field]] || '';
             }
+            const activeEl = document.getElementById('setting-active');
+            // Поле могло ещё не существовать — тогда сервис считается включённым.
+            if (activeEl) activeEl.checked = data.active !== false;
         } catch (error) {
             console.error('Error loading settings:', error);
         }
@@ -42,6 +45,8 @@ const Settings = {
                 const el = document.getElementById('setting-' + field);
                 payload[Settings.KEY_MAP[field]] = el ? el.value : '';
             }
+            const activeEl = document.getElementById('setting-active');
+            if (activeEl) payload.active = activeEl.checked;
             await db.collection('settings').doc('company').set(payload, { merge: true });
             showToast('Настройки сохранены!', 'success');
         } catch (error) {
