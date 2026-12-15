@@ -275,6 +275,19 @@ const Checks = {
             showToast('Отметку ставит только сам ' + (prefix === 'med' ? 'медик' : 'мастер'), 'error');
             return;
         }
+        // Рубильник сервиса (см. раздел «Настройки»): пока выключен — новые
+        // путевые листы не выпускаем. Отказ (ok=false) разрешаем всегда.
+        if (ok) {
+            try {
+                const company = await db.collection('settings').doc('company').get();
+                if (company.exists && company.data().active === false) {
+                    showToast('Сервис приостановлен администратором — выпуск путевых листов недоступен.', 'error');
+                    return;
+                }
+            } catch (e) {
+                console.error('Service-active check failed:', e);
+            }
+        }
         let reason = '';
         if (!ok) {
             const r = prompt('Причина отказа (водитель увидит её в приложении):', '');

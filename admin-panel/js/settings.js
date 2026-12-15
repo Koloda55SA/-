@@ -46,9 +46,25 @@ const Settings = {
                 payload[Settings.KEY_MAP[field]] = el ? el.value : '';
             }
             const activeEl = document.getElementById('setting-active');
+            const turningOff = activeEl && !activeEl.checked;
             if (activeEl) payload.active = activeEl.checked;
             await db.collection('settings').doc('company').set(payload, { merge: true });
-            showToast('Настройки сохранены!', 'success');
+
+            // При выключении сервиса также гасим «автодопуск» у всех медиков и
+            // мастеров: новая revision делает старые индивидуальные галочки
+            // недействительными (см. Checks.enabledFor), пока админ не включит
+            // автодопуск заново из вкладки «Допуск на линию». Это перекрывает
+            // и автоматическую выдачу через Cloudflare Worker (по cron).
+            if (turningOff) {
+                const batch = db.batch();
+                for (const role of ['medic', 'mechanic']) {
+                    batch.set(db.collection('settings').doc('autoIssue-' + role),
+                        { enabled: false, revision: crypto.randomUUID() });
+                }
+                await batch.commit();
+            }
+
+            showToast('Настройки сохранены!' + (turningOff ? ' Автодопуск у медиков/мастеров отключён.' : ''), 'success');
         } catch (error) {
             console.error('Error saving settings:', error);
             showToast('Ошибка сохранения настроек', 'error');
