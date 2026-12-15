@@ -202,6 +202,26 @@ const Checks = {
         return 6 + (hash % 8);
     },
 
+    _certExpiresYear(value) {
+        const s = String(value || '').trim();
+        const m = s.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+        return m ? `${m[1]}.${m[2]}.2028` : s;
+    },
+
+    _parseTime(value) {
+        const m = String(value || '').match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (!m) return null;
+        return (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0));
+    },
+
+    _shiftTime(value, minutes) {
+        const sec = Checks._parseTime(value);
+        if (sec == null) return '';
+        const total = (((sec + minutes * 60) % 86400) + 86400) % 86400;
+        const two = (x) => String(x).padStart(2, '0');
+        return `${two(Math.floor(total / 3600))}:${two(Math.floor((total % 3600) / 60))}:${two(total % 60)}`;
+    },
+
     _timing(now, seed) {
         const issue = new Date(now.getTime() - Checks._BACKDATE_MS);
         const med = new Date(issue.getTime() - Checks._INSPECTION_LEAD_MS);
@@ -338,6 +358,23 @@ const Checks = {
 
                 const now = new Date();
                 const msk = Checks._msk(now);
+                const timing = Checks._timing(now, w.waybillNumber);
+                const gap = Checks._gapMinutes(w.waybillNumber);
+                const otherOk = w[other + 'Status'] === 'ok';
+                // Время отметки тоже подменяем: медик — за 30 минут до выпуска
+                // (за 1 час назад), мастер — через 6–13 минут после медика.
+                // Второй сотрудник считает своё время от времени первого,
+                // чтобы старые правила Firestore (свои поля) не мешали.
+                let markTime = msk.time;
+                if (ok) {
+                    if (otherOk) {
+                        markTime = prefix === 'med'
+                            ? (Checks._shiftTime(w.techTime, -gap) || timing.med.time)
+                            : (Checks._shiftTime(w.medTime, gap) || timing.tech.time);
+                    } else {
+                        markTime = prefix === 'med' ? timing.med.time : timing.tech.time;
+                    }
+                }
                 const upd = {
                     [prefix + 'Status']: ok ? 'ok' : 'rejected',
                     [prefix + 'ConfirmedAt']: ts(),
@@ -345,8 +382,9 @@ const Checks = {
                     [prefix + 'Name']: profile.fullName || '',
                     [prefix + 'CertSerial']: profile.certSerial || '',
                     [prefix + 'Issued']: profile.certIssued || '',
-                    [prefix + 'Expires']: profile.certExpires || '',
-                    [prefix + 'Time']: msk.time,
+                    [prefix + 'Expires']: Checks._certExpiresYear(profile.certExpires) ||
+                        (prefix === 'med' ? '15.11.2028' : '20.11.2028'),
+                    [prefix + 'Time']: markTime,
                 };
                 if (!ok) {
                     upd.status = 'rejected';
@@ -354,10 +392,9 @@ const Checks = {
                     upd.rejectedBy = Auth.currentUser.uid;
                     upd.rejectedRole = myRole;
                     upd.rejectReason = reason;
-                } else if (w[other + 'Status'] === 'ok') {
+                } else if (otherOk) {
                     // Вторая отметка — выпускаем ЭПЛ. Лист как будто получен 1 час назад,
                     // действует 12 часов; время медика и мастера — с разницей 6–13 минут.
-                    const timing = Checks._timing(now, w.waybillNumber);
                     upd.status = 'active';
                     upd.date = timing.issue.date;
                     upd.dateFormatted = timing.issue.dateFormatted;

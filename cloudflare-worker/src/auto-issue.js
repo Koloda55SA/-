@@ -396,6 +396,71 @@ function activation(now) {
   };
 }
 
+// Приводит уже выпущенный лист к нужному виду (для старых APK, которые
+// печатают поля из Firestore как есть): получен 1 час назад, медик/мастер
+// с разницей 6–13 минут, сертификаты до 2028 года.
+function normalizationFields(bill) {
+  let activated = Date.parse(bill.fields?.activatedAt?.timestampValue);
+  if (!Number.isFinite(activated)) {
+    const expires = Date.parse(bill.fields?.expiresAt?.timestampValue);
+    if (!Number.isFinite(expires)) return null;
+    activated = expires - SHIFT_MS;
+  }
+  const actual = new Date(activated);
+  const issue = new Date(actual.getTime() - ISSUE_BACKDATE_MS);
+  const seed = field(bill, 'waybillNumber');
+  const inspections = paperInspectionTimes(issue, seed);
+  const end = new Date(issue.getTime() + SHIFT_MS);
+  const startM = moscow(issue);
+  const endM = moscow(end);
+  const fields = {
+    date: str(startM.date),
+    dateFormatted: str(startM.label),
+    shiftStart: str(startM.time),
+    departureTime: str(startM.time),
+    shiftEnd: str(endM.time),
+    shiftEndDate: str(endM.date),
+    expiresAt: time(end),
+    medTime: str(inspections.med.time),
+    techTime: str(inspections.tech.time),
+  };
+  if (field(bill, 'medStatus') === 'paper') fields.paperInspectionDate = str(inspections.med.date);
+  if (field(bill, 'techStatus') === 'paper') fields.paperTechInspectionDate = str(inspections.tech.date);
+  for (const prefix of ['med', 'tech']) {
+    const expires = field(bill, prefix + 'Expires');
+    fields[prefix + 'Expires'] = str(certDateWithYear(expires, CERT_EXPIRES_YEAR) ||
+      certDateWithYear(defaultCertIssued(prefix), CERT_EXPIRES_YEAR));
+  }
+  return fields;
+}
+
+function defaultCertIssued(prefix) {
+  return prefix === 'med' ? '15.11.2025' : '20.11.2025';
+}
+
+export async function normalizeIssuedWaybills(store) {
+  const bills = await store.query('waybills', condition('status', 'EQUAL', str('active')), 100);
+  let updated = 0;
+  for (const bill of bills) {
+    const fields = normalizationFields(bill);
+    if (!fields) continue;
+    const changed = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (JSON.stringify(bill.fields?.[key]) !== JSON.stringify(value)) changed[key] = value;
+    }
+    if (!Object.keys(changed).length) continue;
+    try {
+      await store.commit([updateWaybill(bill, changed)]);
+      updated++;
+    } catch (error) {
+      if (!(error instanceof Conflict)) {
+        console.error('Normalize waybill:', error.message);
+      }
+    }
+  }
+  return updated;
+}
+
 function inspectionFields(result, prefix) {
   const observed = new Date(observedAt(result));
   return {

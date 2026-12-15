@@ -14,7 +14,8 @@
 
 import {
   autoIssueEnabled, findInspectionDriver, firestore, issuePaperWaybill,
-  issuePendingPaperWaybills, issueReadyWaybills, policyId, recordInspection,
+  issuePendingPaperWaybills, issueReadyWaybills, normalizeIssuedWaybills,
+  policyId, recordInspection,
 } from './auto-issue.js';
 
 let _tokenCache = { token: null, exp: 0 };
@@ -288,7 +289,8 @@ export default {
     const now = new Date();
     const inspections = await issueReadyWaybills(store, now, null, 3);
     const paper = await issuePendingPaperWaybills(store, now);
-    console.log('Automatic waybill issuance', { inspections, paper });
+    const normalized = await normalizeIssuedWaybills(store);
+    console.log('Automatic waybill issuance', { inspections, paper, normalized });
   },
 
   async fetch(request, env) {
