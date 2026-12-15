@@ -27,6 +27,13 @@ service cloud.firestore {
       return isStaff() && staffRole() == r;
     }
 
+    // Рубильник сервиса: settings/company.active == false — новые путевые
+    // листы не создаются и не выпускаются (данные не теряются, только
+    // приостанавливается выпуск). По умолчанию (поле не задано) — включено.
+    function serviceActive() {
+      return get(/databases/$(database)/documents/settings/company).data.get('active', true) == true;
+    }
+
     // ── Поля отметок медика и мастера в путевом листе ──
     function medKeys() {
       return ['medStatus', 'medConfirmedAt', 'medConfirmedBy', 'medName',
@@ -65,7 +72,7 @@ service cloud.firestore {
         n.get(prefix + 'ConfirmedAt', null) == request.time &&
         (
           (myStatus == 'ok' && n.status == 'pending' && !otherOk) ||
-          (myStatus == 'ok' && n.status == 'active' && otherOk) ||
+          (myStatus == 'ok' && n.status == 'active' && otherOk && serviceActive()) ||
           (myStatus == 'rejected' && n.status == 'rejected')
         );
     }
@@ -148,7 +155,8 @@ service cloud.firestore {
                          medKeys().concat(techKeys()).concat(
                            ['shiftStart', 'departureTime', 'shiftEnd', 'shiftEndDate',
                             'expiresAt', 'activatedAt'])
-                       );
+                       ) &&
+                       serviceActive();
 
       allow update: if
         // Водитель: закрыть свою смену или отменить свой запрос на допуск.
