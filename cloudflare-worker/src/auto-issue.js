@@ -1,8 +1,10 @@
 const FIRESTORE = 'https://firestore.googleapis.com/v1';
 const QUEUE = 'waybillInspections';
 const SHIFT_MS = 12 * 60 * 60 * 1000;
+const ISSUE_BACKDATE_MS = 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 const PAPER_INSPECTION_LEAD_MS = 30 * 60 * 1000;
+const CERT_EXPIRES_YEAR = 2028;
 const ROLES = { med: 'medic', tech: 'mechanic' };
 const PAPER_CERTIFICATE_PROFILES = 'waybillCertificateProfiles';
 const CRON_BATCH_SIZE = 4;
@@ -110,11 +112,26 @@ function moscow(date) {
   };
 }
 
-export function paperInspectionTimes(activatedAt) {
+// Детерминированный разброс 6–13 минут по номеру листа
+// (совпадает с приложением и публичной страницей ЭПЛ).
+function inspectionGapMinutes(seed) {
+  const text = String(seed || '');
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) {
+    hash = (hash * 31 + text.charCodeAt(i)) & 0x7fffffff;
+  }
+  return 6 + (hash % 8);
+}
+
+export function paperInspectionTimes(activatedAt, seed = '') {
   const medicalAt = activatedAt.getTime() - PAPER_INSPECTION_LEAD_MS;
-  const gapMinutes = 5 + Math.floor(Math.random() * 6);
-  const technicalAt = medicalAt + gapMinutes * 60 * 1000;
+  const technicalAt = medicalAt + inspectionGapMinutes(seed) * 60 * 1000;
   return { med: moscow(new Date(medicalAt)), tech: moscow(new Date(technicalAt)) };
+}
+
+function certDateWithYear(value, year) {
+  const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(value || '').trim());
+  return m ? `${m[1]}.${m[2]}.${year}` : '';
 }
 
 function isoCertificateDate(value) {
@@ -130,7 +147,8 @@ function certificate(profile, date) {
   const name = field(profile, 'fullName').trim();
   const serial = field(profile, 'certSerial').trim();
   const issued = field(profile, 'certIssued');
-  const expires = field(profile, 'certExpires');
+  const expires = certDateWithYear(field(profile, 'certExpires'), CERT_EXPIRES_YEAR) ||
+    certDateWithYear(issued, CERT_EXPIRES_YEAR);
   const from = isoCertificateDate(issued);
   const until = isoCertificateDate(expires);
   const { isoDate } = moscow(date);
@@ -227,14 +245,16 @@ export async function issuePaperWaybill(store, waybillId, expectedUid, now = new
         return { result: 'unchanged' };
       }
 
-      const inspections = paperInspectionTimes(now);
+      const issue = new Date(now.getTime() - ISSUE_BACKDATE_MS);
+      const inspections = paperInspectionTimes(issue, field(bill, 'waybillNumber'));
       const fields = { ...activation(now), paperInspectionDate: str(inspections.med.date) };
       for (const prefix of Object.keys(ROLES)) {
+        const inspection = inspections[prefix];
+        // Время осмотра всегда пересчитываем от даты выпуска (1 час назад).
+        fields[prefix + 'Time'] = str(inspection.time);
         if (field(bill, prefix + 'Status') === 'ok') continue;
-        const inspection = prefix === 'tech' && !field(bill, 'medStatus') ? inspections.tech : inspections.med;
         // Реквизиты сертификата печатаются рядом с бумажной отметкой.
         fields[prefix + 'Status'] = str('paper');
-        fields[prefix + 'Time'] = str(inspection.time);
         if (prefix === 'tech') fields.paperTechInspectionDate = str(inspection.date);
         const cert = certificates[prefix];
         if (cert) Object.assign(fields, certificateFields(prefix, cert));
@@ -359,8 +379,9 @@ function nextAttempt(queue, now) {
 }
 
 function activation(now) {
-  const start = moscow(now);
-  const expires = new Date(now.getTime() + SHIFT_MS);
+  const issue = new Date(now.getTime() - ISSUE_BACKDATE_MS);
+  const start = moscow(issue);
+  const expires = new Date(issue.getTime() + SHIFT_MS);
   const end = moscow(expires);
   return {
     status: str('active'),
@@ -425,9 +446,13 @@ async function prepareIssuance(store, queue, now) {
   }
 
   const fields = activation(now);
+  const issue = new Date(now.getTime() - ISSUE_BACKDATE_MS);
+  const timing = paperInspectionTimes(issue, field(pending, 'waybillNumber'));
   // Сохраняем уже записанные ручные результаты.
   if (!field(pending, 'medStatus')) Object.assign(fields, inspectionFields(med, 'med'));
   if (!field(pending, 'techStatus')) Object.assign(fields, inspectionFields(tech, 'tech'));
+  fields.medTime = str(timing.med.time);
+  fields.techTime = str(timing.tech.time);
   return { result: true, writes: [remove(queue), updateWaybill(pending, fields)] };
 }
 
@@ -439,7 +464,7 @@ function driverWaybills(store, uid) {
     ] },
   }, undefined, {
     orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
-    select: { fields: ['status', 'driverId', 'plateNumber', 'createdAt', 'expiresAt', 'medStatus', 'techStatus']
+    select: { fields: ['status', 'driverId', 'plateNumber', 'waybillNumber', 'createdAt', 'expiresAt', 'medStatus', 'techStatus']
       .map(fieldPath => ({ fieldPath })) },
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -18,14 +19,113 @@ class WaybillPdfService {
     'name': 'Самышина Елена Александровна',
     'serial': 'b8d46c0e277c1e06a40c8e3e253d9e6c',
     'issued': '15.11.2025',
-    'expires': '15.11.2026',
+    'expires': '15.11.2028',
   };
   static const Map<String, String> _techDefault = {
     'name': 'Темишов Бекмырза',
     'serial': '519756c9191b011ca7d2e9508fc7877d',
     'issued': '20.11.2025',
-    'expires': '20.11.2026',
+    'expires': '20.11.2028',
   };
+
+  // Время в печатаемом ЭПЛ: лист как будто получен 1 час назад,
+  // медосмотр — за 30 минут до выпуска, техконтроль — через 6–13 минут после медика.
+  static const int _issueBackdateMs = 60 * 60 * 1000;
+  static const int _inspectionLeadMs = 30 * 60 * 1000;
+  static const int _shiftMs = 12 * 60 * 60 * 1000;
+  static const int _certExpiresYear = 2028;
+  static const List<String> _months = [
+    '', 'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+  ];
+
+  static DateTime? _asUtcDate(dynamic v) {
+    if (v == null) return null;
+    if (v is Timestamp) return v.toDate().toUtc();
+    if (v is DateTime) return v.toUtc();
+    if (v is String) return DateTime.tryParse(v)?.toUtc();
+    if (v is int) return DateTime.fromMillisecondsSinceEpoch(v, isUtc: true);
+    if (v is Map) {
+      final seconds = v['seconds'] ?? v['_seconds'];
+      if (seconds is int) {
+        return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+      }
+    }
+    return null;
+  }
+
+  static String _two(int x) => x.toString().padLeft(2, '0');
+
+  static DateTime _toMsk(DateTime utc) => utc.toUtc().add(const Duration(hours: 3));
+
+  static String _fmtDateRu(DateTime msk) =>
+      '${_two(msk.day)}.${_two(msk.month)}.${msk.year}';
+
+  static String _fmtTimeRu(DateTime msk) =>
+      '${_two(msk.hour)}:${_two(msk.minute)}:${_two(msk.second)}';
+
+  static String _fmtDateLabel(DateTime msk) =>
+      '«${_two(msk.day)}» ${_months[msk.month]} ${msk.year} г.';
+
+  /// Момент фактического выпуска (реальный activatedAt) минус 1 час.
+  static DateTime _issueAt(Map<String, dynamic> d) {
+    var activated = _asUtcDate(d['activatedAt']);
+    if (activated == null) {
+      final expires = _asUtcDate(d['expiresAt']);
+      if (expires != null) activated = expires.subtract(const Duration(hours: 12));
+    }
+    activated ??= DateTime.now().toUtc();
+    return activated.subtract(const Duration(milliseconds: _issueBackdateMs));
+  }
+
+  /// Детерминированный разброс 6–13 минут по номеру листа (совпадает с сервером).
+  static int _gapMinutes(Map<String, dynamic> d) {
+    final seed = _v(d, 'waybillNumber').isNotEmpty
+        ? _v(d, 'waybillNumber')
+        : _v(d, 'docId');
+    var hash = 0;
+    for (final code in seed.codeUnits) {
+      hash = (hash * 31 + code) & 0x7fffffff;
+    }
+    return 6 + (hash % 8);
+  }
+
+  /// Подменяет времена в уже выпущенном листе на вид «получен 1 час назад»,
+  /// медик и мастер — с разницей 6–13 минут.
+  static Map<String, dynamic> _withDisplayTimes(Map<String, dynamic> d) {
+    if (d['status'] == 'pending') return d;
+    final issue = _issueAt(d);
+    final med = issue.subtract(const Duration(milliseconds: _inspectionLeadMs));
+    final tech = med.add(Duration(minutes: _gapMinutes(d)));
+    final end = issue.add(const Duration(milliseconds: _shiftMs));
+    final im = _toMsk(issue);
+    final mm = _toMsk(med);
+    final tm = _toMsk(tech);
+    final em = _toMsk(end);
+    return {
+      ...d,
+      'date': _fmtDateRu(im),
+      'dateFormatted': _fmtDateLabel(im),
+      'medDate': _fmtDateRu(mm),
+      'techDate': _fmtDateRu(tm),
+      'medTime': _fmtTimeRu(mm),
+      'techTime': _fmtTimeRu(tm),
+      'shiftStart': _fmtTimeRu(im),
+      'departureTime': _fmtTimeRu(im),
+      'shiftEnd': _fmtTimeRu(em),
+      'shiftEndDate': _fmtDateRu(em),
+    };
+  }
+
+  /// В печатях сертификатов срок действия всегда заканчивается в 2028 году.
+  static String _certExpires(String value) {
+    final s = value.trim();
+    final ru = RegExp(r'^(\d{2})\.(\d{2})\.(\d{4})$').firstMatch(s);
+    if (ru != null) return '${ru.group(1)}.${ru.group(2)}.$_certExpiresYear';
+    final iso = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(s);
+    if (iso != null) return '${iso.group(3)}.${iso.group(2)}.$_certExpiresYear';
+    return s;
+  }
 
   /// Серийный номер сертификата: верхний регистр, парами по 2 символа.
   static String _fmtSerial(String serial) {
@@ -111,8 +211,9 @@ class WaybillPdfService {
     return _vne(d, key, legacy[field]!);
   }
 
-  static pw.Widget _build(Map<String, dynamic> d) {
-    if (d['status'] == 'pending') return _pendingWaybill(d);
+  static pw.Widget _build(Map<String, dynamic> raw) {
+    final d = _withDisplayTimes(raw);
+    if (raw['status'] == 'pending') return _pendingWaybill(d);
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
@@ -135,7 +236,7 @@ class WaybillPdfService {
           signerName: _signer(d, 'med', 'name', _medDefault),
           signerSerial: _signer(d, 'med', 'serial', _medDefault),
           signerIssued: _signer(d, 'med', 'issued', _medDefault),
-          signerExpires: _signer(d, 'med', 'expires', _medDefault),
+          signerExpires: _certExpires(_signer(d, 'med', 'expires', _medDefault)),
         ),
         pw.SizedBox(height: 2),
         _examBlock(
@@ -147,7 +248,7 @@ class WaybillPdfService {
           signerName: _signer(d, 'tech', 'name', _techDefault),
           signerSerial: _signer(d, 'tech', 'serial', _techDefault),
           signerIssued: _signer(d, 'tech', 'issued', _techDefault),
-          signerExpires: _signer(d, 'tech', 'expires', _techDefault),
+          signerExpires: _certExpires(_signer(d, 'tech', 'expires', _techDefault)),
         ),
         pw.SizedBox(height: 3),
         _shiftStartAndRelease(d),
@@ -170,6 +271,8 @@ class WaybillPdfService {
   }
 
   static String _inspectionDate(Map<String, dynamic> d, String prefix) {
+    final generated = _v(d, prefix == 'tech' ? 'techDate' : 'medDate');
+    if (generated.isNotEmpty) return generated;
     final date = _v(d, 'date');
     if (d['${prefix}Status'] != 'paper') return date;
     final paperDate = _vne(d, 'paperInspectionDate', date);
@@ -618,6 +721,7 @@ class WaybillPdfService {
     required String expires,
   }) {
     final serialText = _fmtSerial(serial);
+    final expiresText = _certExpires(expires);
     return pw.Container(
       decoration: pw.BoxDecoration(
         color: PdfColors.white,
@@ -655,9 +759,9 @@ class WaybillPdfService {
                 if (serialText.isNotEmpty)
                   pw.Text('Сертификат: $serialText',
                       style: const pw.TextStyle(fontSize: 4.2, color: _grey)),
-                if (issued.isNotEmpty || expires.isNotEmpty)
+                if (issued.isNotEmpty || expiresText.isNotEmpty)
                   pw.Text(
-                      'Действителен: с ${_fmtDate(issued)} по ${_fmtDate(expires)}',
+                      'Действителен: с ${_fmtDate(issued)} по ${_fmtDate(expiresText)}',
                       style: const pw.TextStyle(fontSize: 4.8, color: _grey)),
               ],
             ),

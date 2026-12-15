@@ -129,6 +129,69 @@
             const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/);
             return m ? `${m[3]}.${m[2]}.${m[1]}` : esc(s);
         }
+
+        // Время в печатаемом ЭПЛ: лист как будто получен 1 час назад,
+        // медик — за 30 минут до выпуска, мастер — через 6–13 минут после медика.
+        // Разброс зависит от номера листа (так же считает приложение и Worker).
+        const ISSUE_BACKDATE_MS = 60 * 60 * 1000;
+        const INSPECTION_LEAD_MS = 30 * 60 * 1000;
+        const SHIFT_MS = 12 * 60 * 60 * 1000;
+        const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+            'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+        function two(x) { return String(x).padStart(2, '0'); }
+        function mskOf(date) {
+            const m = new Date(date.getTime() + 3 * 3600 * 1000);
+            return {
+                date: `${two(m.getUTCDate())}.${two(m.getUTCMonth() + 1)}.${m.getUTCFullYear()}`,
+                label: `«${two(m.getUTCDate())}» ${MONTHS[m.getUTCMonth()]} ${m.getUTCFullYear()} г.`,
+                time: `${two(m.getUTCHours())}:${two(m.getUTCMinutes())}:${two(m.getUTCSeconds())}`,
+            };
+        }
+        function gapMinutes(seed) {
+            const text = String(seed || '');
+            let hash = 0;
+            for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) & 0x7fffffff;
+            return 6 + (hash % 8);
+        }
+        function certExpiresYear(value) {
+            const s = String(value || '').trim();
+            const m = s.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+            return m ? `${m[1]}.${m[2]}.2028` : s;
+        }
+        function toDate(value) {
+            if (!value) return null;
+            if (typeof value.toDate === 'function') return value.toDate();
+            if (value instanceof Date) return value;
+            if (typeof value.seconds === 'number') return new Date(value.seconds * 1000);
+            return null;
+        }
+        function displayData(d, id) {
+            if (!d || d.status === 'pending') return d;
+            let act = toDate(d.activatedAt);
+            if (!act) {
+                const exp = toDate(d.expiresAt);
+                if (exp) act = new Date(exp.getTime() - SHIFT_MS);
+            }
+            if (!act || isNaN(act.getTime())) return d;
+            const issue = new Date(act.getTime() - ISSUE_BACKDATE_MS);
+            const med = new Date(issue.getTime() - INSPECTION_LEAD_MS);
+            const tech = new Date(med.getTime() + gapMinutes(d.waybillNumber || id) * 60 * 1000);
+            const end = new Date(issue.getTime() + SHIFT_MS);
+            const im = mskOf(issue), mm = mskOf(med), tm = mskOf(tech), em = mskOf(end);
+            return {
+                ...d,
+                date: im.date,
+                dateFormatted: im.label,
+                medDate: mm.date,
+                techDate: tm.date,
+                medTime: mm.time,
+                techTime: tm.time,
+                shiftStart: im.time,
+                departureTime: im.time,
+                shiftEnd: em.time,
+                shiftEndDate: em.date,
+            };
+        }
         function scribble(name) {
             if (!name) return '~';
             const p = String(name).trim().split(/\s+/);
@@ -152,12 +215,12 @@
         const MED = {
             name: 'Самышина Елена Александровна',
             serial: 'b8d46c0e277c1e06a40c8e3e253d9e6c',
-            issued: '15.11.2025', expires: '15.11.2026',
+            issued: '15.11.2025', expires: '15.11.2028',
         };
         const TECH = {
             name: 'Темишов Бекмырза',
             serial: '519756c9191b011ca7d2e9508fc7877d',
-            issued: '20.11.2025', expires: '20.11.2026',
+            issued: '20.11.2025', expires: '20.11.2028',
         };
 
         // Форматирование серийного номера сертификата: верхний регистр, парами по 2 символа
@@ -167,6 +230,7 @@
         }
 
         function eSignBox(role, name, serial, issued, expires) {
+            expires = certExpiresYear(expires);
             const cert = serial
                 ? `<div class="cert">Сертификат: ${esc(fmtSerial(serial))}</div>` : '';
             const valid = (issued || expires)
@@ -185,6 +249,8 @@
         }
 
         function inspectionDate(d, prefix) {
+            if (prefix === 'tech' && d.techDate) return d.techDate;
+            if (prefix === 'med' && d.medDate) return d.medDate;
             if (d[prefix + 'Status'] !== 'paper') return d.date;
             if (prefix === 'tech' && d.paperTechInspectionDate) return d.paperTechInspectionDate;
             return d.paperInspectionDate || d.date;
@@ -364,7 +430,7 @@
             try {
                 const doc = await db.collection('waybills').doc(id).get();
                 if (!doc.exists) { renderState('Путевой лист не найден.'); return; }
-                render(doc.data() || {}, id);
+                render(displayData(doc.data() || {}, id), id);
             } catch (e) {
                 console.error('Load waybill error:', e);
                 renderState('Ошибка загрузки путевого листа.');

@@ -189,6 +189,33 @@ const Checks = {
         };
     },
 
+    // Лист выпускается «1 час назад»; медик — за 30 минут до выпуска,
+    // мастер — через 6–13 минут после медика (разброс зависит от номера листа).
+    _BACKDATE_MS: 60 * 60 * 1000,
+    _INSPECTION_LEAD_MS: 30 * 60 * 1000,
+    _SHIFT_MS: 12 * 60 * 60 * 1000,
+
+    _gapMinutes(seed) {
+        const text = String(seed || '');
+        let hash = 0;
+        for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) & 0x7fffffff;
+        return 6 + (hash % 8);
+    },
+
+    _timing(now, seed) {
+        const issue = new Date(now.getTime() - Checks._BACKDATE_MS);
+        const med = new Date(issue.getTime() - Checks._INSPECTION_LEAD_MS);
+        const tech = new Date(med.getTime() + Checks._gapMinutes(seed) * 60 * 1000);
+        const end = new Date(issue.getTime() + Checks._SHIFT_MS);
+        return {
+            issue: Checks._msk(issue),
+            med: Checks._msk(med),
+            tech: Checks._msk(tech),
+            end: Checks._msk(end),
+            expiresAt: end,
+        };
+    },
+
     _tsText(ts) {
         if (!ts || !ts.seconds) return '';
         return Checks._msk(new Date(ts.seconds * 1000)).time.slice(0, 5);
@@ -328,17 +355,17 @@ const Checks = {
                     upd.rejectedRole = myRole;
                     upd.rejectReason = reason;
                 } else if (w[other + 'Status'] === 'ok') {
-                    // Вторая отметка — выпускаем ЭПЛ. Смена начинается сейчас, лист действует 12 часов.
-                    const end = new Date(now.getTime() + 12 * 3600 * 1000);
-                    const mskEnd = Checks._msk(end);
+                    // Вторая отметка — выпускаем ЭПЛ. Лист как будто получен 1 час назад,
+                    // действует 12 часов; время медика и мастера — с разницей 6–13 минут.
+                    const timing = Checks._timing(now, w.waybillNumber);
                     upd.status = 'active';
-                    upd.date = msk.date;
-                    upd.dateFormatted = msk.dateFormatted;
-                    upd.shiftStart = msk.time;
-                    upd.departureTime = msk.time;
-                    upd.shiftEnd = mskEnd.time;
-                    upd.shiftEndDate = mskEnd.date;
-                    upd.expiresAt = firebase.firestore.Timestamp.fromDate(end);
+                    upd.date = timing.issue.date;
+                    upd.dateFormatted = timing.issue.dateFormatted;
+                    upd.shiftStart = timing.issue.time;
+                    upd.departureTime = timing.issue.time;
+                    upd.shiftEnd = timing.end.time;
+                    upd.shiftEndDate = timing.end.date;
+                    upd.expiresAt = firebase.firestore.Timestamp.fromDate(timing.expiresAt);
                     upd.activatedAt = ts();
                 }
                 tx.update(ref, upd);

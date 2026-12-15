@@ -44,9 +44,11 @@ service cloud.firestore {
               'techCertSerial', 'techIssued', 'techExpires', 'techTime'];
     }
     // Поля, которые проставляются при выпуске ЭПЛ (после обеих отметок).
+    // Время медика/мастера тоже переставляется при выпуске — на «1 час назад».
     function activationKeys() {
       return ['status', 'date', 'dateFormatted', 'shiftStart', 'departureTime',
-              'shiftEnd', 'shiftEndDate', 'expiresAt', 'activatedAt'];
+              'shiftEnd', 'shiftEndDate', 'expiresAt', 'activatedAt',
+              'medTime', 'techTime'];
     }
     function rejectKeys() {
       return ['status', 'rejectedAt', 'rejectedBy', 'rejectedRole', 'rejectReason'];
