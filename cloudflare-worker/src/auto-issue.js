@@ -10,6 +10,20 @@ const PAPER_CERTIFICATE_PROFILES = 'waybillCertificateProfiles';
 const CRON_BATCH_SIZE = 4;
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
   'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const FALLBACK_CERTIFICATES = {
+  med: {
+    fullName: 'Самышина Елена Александровна',
+    certSerial: 'b8d46c0e277c1e06a40c8e3e253d9e6c',
+    certIssued: '15.11.2025',
+    certExpires: '15.11.2028',
+  },
+  tech: {
+    fullName: 'Темишов Бекмырза',
+    certSerial: '519756c9191b011ca7d2e9508fc7877d',
+    certIssued: '20.11.2025',
+    certExpires: '20.11.2028',
+  },
+};
 
 const str = (value) => ({ stringValue: value });
 const time = (date) => ({ timestampValue: date.toISOString() });
@@ -169,29 +183,35 @@ function usableDriver(doc) {
   return doc && doc.fields?.active?.booleanValue !== false && plate(field(doc, 'plateNumber'));
 }
 
+function fallbackCertificate(prefix) {
+  const c = FALLBACK_CERTIFICATES[prefix];
+  return { name: str(c.fullName), serial: str(c.certSerial), issued: str(c.certIssued), expires: str(c.certExpires) };
+}
+
+// ЭПЛ выпускается сразу по запросу водителя, без ожидания медика и мастера:
+// берём сертификат из настроенного профиля/первого подходящего сотрудника,
+// а если сотрудников нет — используем встроенные данные сертификатов.
 async function paperIssueSettings(store, now) {
   const roles = Object.values(ROLES);
   const profileSettings = store.name('settings', PAPER_CERTIFICATE_PROFILES);
-  const settings = await store.read([profileSettings, ...roles.map(role => store.name('settings', policyId(role)))]);
+  const settings = await store.read([profileSettings]);
   const staff = await store.query('admins', condition('role', 'IN', {
     arrayValue: { values: roles.map(str) },
   }), undefined, {
-    select: { fields: ['role', 'autoIssueEnabled', 'autoIssueRevision', 'fullName', 'certSerial', 'certIssued', 'certExpires']
+    select: { fields: ['role', 'fullName', 'certSerial', 'certIssued', 'certExpires']
       .map(fieldPath => ({ fieldPath })) },
   });
   const configuredProfiles = settings.get(profileSettings);
   const certificates = {};
   const namesByPrefix = {};
   for (const [prefix, role] of Object.entries(ROLES)) {
-    const policy = settings.get(store.name('settings', policyId(role)));
-    const employees = staff.filter(doc => field(doc, 'role') === role);
-    const enabled = employees.filter(doc => autoIssueEnabled(doc, policy));
-    if (employees.length ? !enabled.length : policy?.fields?.enabled?.booleanValue !== true) return null;
     const profileId = field(configuredProfiles, role);
     if (validId(profileId)) {
       namesByPrefix[prefix] = store.name('admins', profileId);
     } else {
-      certificates[prefix] = enabled.map(profile => certificate(profile, now)).find(Boolean);
+      const employees = staff.filter(doc => field(doc, 'role') === role);
+      certificates[prefix] = employees.map(profile => certificate(profile, now)).find(Boolean) ||
+        fallbackCertificate(prefix);
     }
   }
 
@@ -199,7 +219,7 @@ async function paperIssueSettings(store, now) {
   if (configuredNames.length) {
     const profiles = await store.read(configuredNames.map(([, name]) => name));
     for (const [prefix, name] of configuredNames) {
-      certificates[prefix] = certificate(profiles.get(name), now);
+      certificates[prefix] = certificate(profiles.get(name), now) || fallbackCertificate(prefix);
     }
   }
   return certificates;
