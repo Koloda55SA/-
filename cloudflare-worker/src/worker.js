@@ -283,7 +283,7 @@ async function handle(request, env) {
 }
 
 export default {
-  async scheduled(_controller, env) {
+  async scheduled(controller, env) {
     const { project_id: projectId } = JSON.parse(env.SERVICE_ACCOUNT_JSON);
     const store = firestore(projectId, await getAccessToken(env));
     const now = new Date();
@@ -293,7 +293,11 @@ export default {
     const paper = await issuePendingPaperWaybills(store, now)
       .then((value) => ({ issued: value }))
       .catch((error) => ({ issued: 0, error: error.message }));
-    const normalized = await normalizeIssuedWaybills(store)
+    // Нормализация читает до 100 активных листов — раз в минуту это сотни тысяч
+    // чтений Firestore в сутки (лимит Spark — 50 тыс.). Новые листы и так
+    // выпускаются уже нормализованными, поэтому запускаем раз в 15 минут.
+    const minute = Math.floor((controller?.scheduledTime ?? now.getTime()) / 60000);
+    const normalized = minute % 15 !== 0 ? { skipped: true } : await normalizeIssuedWaybills(store)
       .then((value) => ({ updated: value }))
       .catch((error) => ({ updated: 0, error: error.message }));
     console.log('Automatic waybill issuance', { inspections, paper, normalized });
