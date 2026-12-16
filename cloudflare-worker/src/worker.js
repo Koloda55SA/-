@@ -287,9 +287,15 @@ export default {
     const { project_id: projectId } = JSON.parse(env.SERVICE_ACCOUNT_JSON);
     const store = firestore(projectId, await getAccessToken(env));
     const now = new Date();
-    const inspections = await issueReadyWaybills(store, now, null, 3);
-    const paper = await issuePendingPaperWaybills(store, now);
-    const normalized = await normalizeIssuedWaybills(store);
+    const inspections = await issueReadyWaybills(store, now, null, 3)
+      .then((value) => value)
+      .catch((error) => ({ issued: 0, error: error.message }));
+    const paper = await issuePendingPaperWaybills(store, now)
+      .then((value) => ({ issued: value }))
+      .catch((error) => ({ issued: 0, error: error.message }));
+    const normalized = await normalizeIssuedWaybills(store)
+      .then((value) => ({ updated: value }))
+      .catch((error) => ({ updated: 0, error: error.message }));
     console.log('Automatic waybill issuance', { inspections, paper, normalized });
   },
 

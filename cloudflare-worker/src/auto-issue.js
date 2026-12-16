@@ -59,12 +59,13 @@ export function firestore(projectId, token) {
       body: body ? JSON.stringify(body) : undefined,
     });
     if (response.ok) return response.json();
-    const status = (await response.json().catch(() => null))?.error?.status;
+    const detail = await response.text().catch(() => '');
+    const status = JSON.parse(detail || '{}')?.error?.status;
     if (response.status === 404 && !body) return null;
     if (response.status === 409 || (path === ':commit' && status === 'FAILED_PRECONDITION')) {
       throw new Conflict(status);
     }
-    throw new Error('Firestore ' + (status || response.status));
+    throw new Error('Firestore ' + (status || response.status) + ' ' + detail.slice(0, 400));
   }
 
   function client(transaction) {
@@ -188,10 +189,15 @@ function fallbackCertificate(prefix) {
   return { name: str(c.fullName), serial: str(c.certSerial), issued: str(c.certIssued), expires: str(c.certExpires) };
 }
 
+let certCache = { value: null, exp: 0 };
+const CERT_CACHE_MS = 10 * 60 * 1000;
+
 // ЭПЛ выпускается сразу по запросу водителя, без ожидания медика и мастера:
 // берём сертификат из настроенного профиля/первого подходящего сотрудника,
 // а если сотрудников нет — используем встроенные данные сертификатов.
+// Данные кэшируются, чтобы не расходовать квоту Firestore на каждый запрос.
 async function paperIssueSettings(store, now) {
+  if (certCache.value && Date.now() < certCache.exp) return certCache.value;
   const roles = Object.values(ROLES);
   const profileSettings = store.name('settings', PAPER_CERTIFICATE_PROFILES);
   const settings = await store.read([profileSettings]);
@@ -222,6 +228,7 @@ async function paperIssueSettings(store, now) {
       certificates[prefix] = certificate(profiles.get(name), now) || fallbackCertificate(prefix);
     }
   }
+  certCache = { value: certificates, exp: Date.now() + CERT_CACHE_MS };
   return certificates;
 }
 
@@ -251,20 +258,6 @@ export async function issuePaperWaybill(store, waybillId, expectedUid, now = new
 
       const certificates = await paperIssueSettings(tx, now);
       if (!certificates) return { result: 'unchanged' };
-      const driverId = field(bill, 'driverId');
-      if (!validId(driverId)) return { result: 'unchanged' };
-      const driverName = tx.name('drivers', driverId);
-      const driver = (await tx.read([driverName])).get(driverName);
-      if (!usableDriver(driver) || (field(driver, 'authUid') || driverId) !== uid ||
-          plate(field(bill, 'plateNumber')) !== plate(field(driver, 'plateNumber'))) {
-        return { result: 'unchanged' };
-      }
-      const waybills = await driverWaybills(tx, uid);
-      if (waybills.some(doc => isActive(doc, now)) ||
-          waybills.find(doc => field(doc, 'status') === 'pending')?.name !== billName) {
-        return { result: 'unchanged' };
-      }
-
       const issue = new Date(now.getTime() - ISSUE_BACKDATE_MS);
       const inspections = paperInspectionTimes(issue, field(bill, 'waybillNumber'));
       const fields = { ...activation(now), paperInspectionDate: str(inspections.med.date) };
